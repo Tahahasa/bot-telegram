@@ -69,6 +69,15 @@ def init_db() -> None:
                 created_at TEXT NOT NULL
             )
         """)
+        # وضعیت «در انتظار نوشتن پیام ناشناس» — عمداً در دیتابیس نگه داشته می‌شود (نه در RAM)
+        # تا در صورت ری‌استارت ربات بین کلیک روی لینک و نوشتن پیام، این وضعیت گم نشود
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS pending_link_intents (
+                user_id    INTEGER PRIMARY KEY,
+                owner_id   INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
         # مهاجرت ستون‌های جدید برای دیتابیس‌های قدیمی‌تر
         for stmt in [
             "ALTER TABLE messages ADD COLUMN thread_id INTEGER",
@@ -215,6 +224,20 @@ def create_link_thread(owner_id: int, sender_id: int) -> int:
         return cur.lastrowid
 
 
+def get_or_create_link_thread(owner_id: int, sender_id: int) -> int:
+    """اگر گفتگوی ناشناس بین این دو کاربر از قبل وجود داشته باشد همان را برمی‌گرداند،
+    وگرنه یکی جدید می‌سازد. جلوگیری از ساخت چندین گفتگوی جدا برای یک مکالمه‌ی پیوسته."""
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT thread_id FROM link_threads WHERE owner_id = ? AND sender_id = ? "
+            "ORDER BY thread_id DESC LIMIT 1",
+            (owner_id, sender_id)
+        ).fetchone()
+        if row:
+            return row["thread_id"]
+    return create_link_thread(owner_id, sender_id)
+
+
 def get_link_thread(thread_id: int) -> dict | None:
     """گرفتن اطلاعات یک گفتگوی ناشناس (صاحب لینک و فرستنده)"""
     with get_connection() as conn:
@@ -260,6 +283,34 @@ def resolve_link_code(code: str) -> int | None:
     with get_connection() as conn:
         row = conn.execute("SELECT user_id FROM link_codes WHERE code = ?", (code,)).fetchone()
         return row["user_id"] if row else None
+
+
+# -------- pending_link_intents (وضعیت «در انتظار نوشتن پیام ناشناس»، پایدار در دیتابیس) --------
+
+def set_pending_link_target(user_id: int, owner_id: int) -> None:
+    """ثبت اینکه کاربر user_id در حال نوشتن یک پیام ناشناس برای owner_id است"""
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO pending_link_intents (user_id, owner_id, created_at) VALUES (?, ?, ?)",
+            (user_id, owner_id, datetime.now().isoformat())
+        )
+        conn.commit()
+
+
+def get_pending_link_target(user_id: int) -> int | None:
+    """گرفتن آیدی صاحب لینکی که کاربر user_id قرار است برایش پیام ناشناس بفرستد"""
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT owner_id FROM pending_link_intents WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        return row["owner_id"] if row else None
+
+
+def clear_pending_link_target(user_id: int) -> None:
+    """پاک کردن وضعیت «در انتظار نوشتن پیام ناشناس» برای یک کاربر"""
+    with get_connection() as conn:
+        conn.execute("DELETE FROM pending_link_intents WHERE user_id = ?", (user_id,))
+        conn.commit()
 
 
 def get_stats() -> dict:
