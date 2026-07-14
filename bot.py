@@ -36,10 +36,14 @@ from database import (
     upsert_user,
     user_exists,
     create_link_thread,
+    get_or_create_link_thread,
     get_link_thread,
     get_link_stats,
     get_or_create_link_code,
     resolve_link_code,
+    set_pending_link_target,
+    get_pending_link_target,
+    clear_pending_link_target,
 )
 
 # -------- لاگ‌گیری --------
@@ -180,14 +184,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if is_blocked(user.id):
         return
 
-    if is_admin(user.id):
-        await update.message.reply_text(
-            "👮 سلام ادمین!\n"
-            "از دکمه‌های پایین صفحه می‌تونی ربات رو مدیریت کنی.",
-            reply_markup=admin_reply_keyboard(),
-        )
-        return
-
     # ---- ورود از طریق لینک اختصاصی یک کاربر (t.me/bot?start=CODE) ----
     args = context.args
     if args:
@@ -204,7 +200,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not user_exists(owner_id) or is_blocked(owner_id):
             await update.message.reply_text("⚠️ این لینک نامعتبره یا در دسترس نیست.")
             return
-        context.user_data["pending_link_target"] = owner_id
+        set_pending_link_target(user.id, owner_id)
         await update.message.reply_text(
             "✉️ داری برای این کاربر یه پیام کاملاً ناشناس می‌فرستی.\n"
             "متن پیامت رو بنویس:",
@@ -212,6 +208,16 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         logger.info(f"کاربر {user.id} از طریق لینک کاربر {owner_id} وارد شد.")
         return
+
+    if is_admin(user.id):
+        await update.message.reply_text(
+            "👮 سلام ادمین!\n"
+            "از دکمه‌های پایین صفحه می‌تونی ربات رو مدیریت کنی.",
+            reply_markup=admin_reply_keyboard(),
+        )
+        return
+
+    clear_pending_link_target(user.id)
 
     await update.message.reply_text(
         "سلام ❤️\n"
@@ -387,16 +393,32 @@ async def user_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     user = update.effective_user
     text = update.message.text
 
-    # ---- دکمه‌های ثابت پایین صفحه (هم ادمین، هم کاربر عادی) ----
+    # ---- اگر کاربر «در انتظار نوشتن پیام ناشناس» برای صاحب یه لینک بود، اولویت با همینه ----
+    # (این وضعیت در دیتابیس نگه داشته می‌شود، نه در RAM، تا با ری‌استارت ربات گم نشود)
+    # ---- دکمه‌های ثابت پایین صفحه (هم ادمین، هم کاربر عادی) — همیشه اولویت دارند تا کاربر بتونه از هر حالتی خارج شه ----
     if is_admin(user.id):
         handler = ADMIN_BUTTON_HANDLERS.get(text)
         if handler:
+            clear_pending_link_target(user.id)
             await handler(update, context)
         return
 
     handler = USER_BUTTON_HANDLERS.get(text)
     if handler:
+        clear_pending_link_target(user.id)
         await handler(update, context)
+        return
+
+    # ---- اگر کاربر «در حال گفتگوی ناشناس» با صاحب یه لینک بود، ادامه بده ----
+    # این وضعیت «چسبنده» است: تا وقتی کاربر با یه دکمه یا /start جدید ازش خارج نشه،
+    # هر پیامی که بفرسته برای همون صاحب لینک ارسال می‌شه (نه پیش ادمین)
+    pending_owner_id = get_pending_link_target(user.id)
+    if pending_owner_id:
+        if is_blocked(user.id):
+            await update.message.reply_text("⛔ شما توسط ادمین مسدود شده‌اید.")
+            return
+        upsert_user(user.id, user.username)
+        await send_link_message(update, context, sender_id=user.id, owner_id=pending_owner_id, text=text)
         return
 
     if is_blocked(user.id):
@@ -410,13 +432,6 @@ async def user_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     upsert_user(user.id, user.username)
     username = user.username or "NoUsername"
-
-    # ---- ارسال پیام ناشناس جدید از طریق لینک اختصاصی کاربر دیگر ----
-    pending_owner_id = context.user_data.get("pending_link_target")
-    if pending_owner_id:
-        context.user_data.pop("pending_link_target", None)
-        await send_link_message(update, context, sender_id=user.id, owner_id=pending_owner_id, text=text)
-        return
 
     # آیا این پیام ادامه‌ی یک گفتگوی قبلیه؟ (ریپلای به جواب ادمین یا ریپلای در گفتگوی ناشناس لینک)
     reply_to = update.message.reply_to_message
@@ -457,7 +472,7 @@ async def send_link_message(update: Update, context: ContextTypes.DEFAULT_TYPE, 
     if is_blocked(owner_id):
         await update.message.reply_text("⚠️ ارسال پیام به این کاربر امکان‌پذیر نیست.")
         return
-    thread_id = create_link_thread(owner_id, sender_id)
+    thread_id = get_or_create_link_thread(owner_id, sender_id)
     try:
         sent = await context.bot.send_message(
             chat_id=owner_id,
@@ -469,7 +484,11 @@ async def send_link_message(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         )
         save_thread_link(sent.message_id, owner_id, thread_id, thread_type="link")
         log_chat_message("LINK-THREAD", thread_id, f"کاربر {sender_id}", f"کاربر {owner_id} (صاحب لینک)", text)
-        await update.message.reply_text("✅ پیامت به صورت کاملاً ناشناس ارسال شد.")
+        await update.message.reply_text(
+            "✅ پیامت به صورت کاملاً ناشناس ارسال شد.\n"
+            "هر پیام دیگه‌ای هم از الان بفرستی، برای همین شخص میره. "
+            "برای خروج از این حالت، یکی از دکمه‌های پایین صفحه رو بزن."
+        )
         logger.info(f"گفتگوی ناشناس #{thread_id}: پیام از {sender_id} به {owner_id} ارسال شد.")
     except Forbidden:
         await update.message.reply_text("⚠️ این کاربر ربات رو بلاک کرده و پیام نرسید.")
