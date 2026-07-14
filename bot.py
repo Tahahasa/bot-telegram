@@ -7,6 +7,7 @@ from telegram import (
     Update,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    ReplyKeyboardMarkup,
     ForceReply,
 )
 from telegram.error import Forbidden, BadRequest
@@ -100,6 +101,32 @@ def category_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
+BTN_MYLINK = "🔗 لینک ناشناس من"
+BTN_HELP = "📖 راهنما"
+BTN_ABOUT = "ℹ️ درباره ربات"
+
+BTN_STATS = "📊 آمار"
+BTN_GETLOG = "📄 دریافت فایل لاگ"
+BTN_BLOCKED = "⛔ کاربران مسدود"
+BTN_ADMINS = "👮 لیست ادمین‌ها"
+
+
+def user_reply_keyboard() -> ReplyKeyboardMarkup:
+    """کیبورد ثابت پایین صفحه برای کاربران عادی"""
+    return ReplyKeyboardMarkup(
+        [[BTN_MYLINK], [BTN_HELP, BTN_ABOUT]],
+        resize_keyboard=True,
+    )
+
+
+def admin_reply_keyboard() -> ReplyKeyboardMarkup:
+    """کیبورد ثابت پایین صفحه برای ادمین‌ها"""
+    return ReplyKeyboardMarkup(
+        [[BTN_STATS, BTN_GETLOG], [BTN_BLOCKED, BTN_ADMINS]],
+        resize_keyboard=True,
+    )
+
+
 def admin_keyboard(user_id: int, thread_id: int) -> InlineKeyboardMarkup:
     """کیبورد استاندارد ادمین برای هر پیام (پاسخ / مسدود / رفع مسدودیت)"""
     return InlineKeyboardMarkup([
@@ -153,6 +180,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if is_blocked(user.id):
         return
 
+    if is_admin(user.id):
+        await update.message.reply_text(
+            "👮 سلام ادمین!\n"
+            "از دکمه‌های پایین صفحه می‌تونی ربات رو مدیریت کنی.",
+            reply_markup=admin_reply_keyboard(),
+        )
+        return
+
     # ---- ورود از طریق لینک اختصاصی یک کاربر (t.me/bot?start=CODE) ----
     args = context.args
     if args:
@@ -172,7 +207,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         context.user_data["pending_link_target"] = owner_id
         await update.message.reply_text(
             "✉️ داری برای این کاربر یه پیام کاملاً ناشناس می‌فرستی.\n"
-            "متن پیامت رو بنویس:"
+            "متن پیامت رو بنویس:",
+            reply_markup=user_reply_keyboard(),
         )
         logger.info(f"کاربر {user.id} از طریق لینک کاربر {owner_id} وارد شد.")
         return
@@ -182,8 +218,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "پیامی که می‌خوای به صورت ناشناس بفرستی رو اینجا بنویس.\n"
         "بعد از فرستادن، دسته پیامت رو انتخاب کن تا برای ادمین ارسال شه.\n\n"
         "وقتی ادمین جواب داد، کافیه روی همون پیام Reply بزنی تا گفتگو ادامه پیدا کنه 💬\n\n"
-        "🔗 همچنین می‌تونی با /mylink یه لینک اختصاصی بگیری تا بقیه هم بتونن برات پیام ناشناس بفرستن!\n\n"
-        "برای دیدن منو: /menu"
+        "🔗 با دکمه‌ی پایین صفحه هم می‌تونی لینک اختصاصی خودت رو بگیری تا بقیه هم بتونن برات پیام ناشناس بفرستن!",
+        reply_markup=user_reply_keyboard(),
     )
     logger.info(f"کاربر {user.id} (@{user.username}) استارت زد.")
 
@@ -206,6 +242,27 @@ async def mylink_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         "(هویتش هیچ‌وقت برات فاش نمی‌شه). می‌تونی بهش هم به همون شکل ناشناس جواب بدی.\n\n"
         "این لینک رو تو بیو، استوری یا هر جای دیگه‌ای که دوست داری به اشتراک بذار."
     )
+
+
+# -------- راهنما / درباره ربات (هم برای دکمه، هم /menu) --------
+HELP_TEXT = (
+    "📖 راهنما:\n\n"
+    "• پیامت رو بنویس\n"
+    "• یکی از دسته‌ها رو انتخاب کن (پیشنهاد، انتقاد، عاشقانه، سوال، سایر)\n"
+    "• پیام به صورت کامل ناشناس برای ادمین ارسال میشه\n"
+    "• وقتی ادمین جواب داد، روی همون پیام Reply بزن تا گفتگو ادامه پیدا کنه\n\n"
+    "🔗 با دکمه‌ی «لینک ناشناس من» یه لینک اختصاصی بگیر تا بقیه هم برات پیام ناشناس بفرستن؛ "
+    "می‌تونی به همون شکل ناشناس جوابشون رو هم بدی."
+)
+ABOUT_TEXT = "ℹ️ این ربات یک سیستم چت ناشناس است. پیام‌هایت بدون مشخصات شخصی برای ادمین ارسال می‌شود ❤️"
+
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(HELP_TEXT)
+
+
+async def about_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(ABOUT_TEXT)
 
 
 # -------- /menu --------
@@ -284,10 +341,15 @@ async def getlog_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     """ارسال فایل لاگ متنی کامل پیام‌ها برای ادمین"""
     if not is_admin(update.effective_user.id):
         return
-    if not os.path.exists(CHAT_LOG_PATH):
+    if not os.path.exists(CHAT_LOG_PATH) or os.path.getsize(CHAT_LOG_PATH) == 0:
         await update.message.reply_text("هنوز پیامی ثبت نشده.")
         return
-    await update.message.reply_document(document=open(CHAT_LOG_PATH, "rb"), filename=CHAT_LOG_PATH)
+    try:
+        with open(CHAT_LOG_PATH, "rb") as f:
+            await update.message.reply_document(document=f, filename=CHAT_LOG_PATH)
+    except Exception as e:
+        logger.error(f"خطا در ارسال فایل لاگ: {e}")
+        await update.message.reply_text(f"⚠️ خطا در ارسال فایل لاگ: {e}")
 
 
 # -------- /admins (فقط ادمین) --------
@@ -305,12 +367,38 @@ async def admins_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await update.message.reply_text("\n".join(lines))
 
 
+# -------- نگاشت دکمه‌های ثابت پایین صفحه به توابع مربوطه --------
+USER_BUTTON_HANDLERS = {
+    BTN_MYLINK: mylink_command,
+    BTN_HELP: help_command,
+    BTN_ABOUT: about_command,
+}
+ADMIN_BUTTON_HANDLERS = {
+    BTN_STATS: stats_command,
+    BTN_GETLOG: getlog_command,
+    BTN_BLOCKED: blocked_command,
+    BTN_ADMINS: admins_command,
+}
+
+
 # -------- پیام متنی کاربران --------
 async def user_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """دریافت پیام متنی از کاربر — ادامه گفتگو یا شروع گفتگوی جدید با دسته‌بندی"""
     user = update.effective_user
+    text = update.message.text
+
+    # ---- دکمه‌های ثابت پایین صفحه (هم ادمین، هم کاربر عادی) ----
     if is_admin(user.id):
+        handler = ADMIN_BUTTON_HANDLERS.get(text)
+        if handler:
+            await handler(update, context)
         return
+
+    handler = USER_BUTTON_HANDLERS.get(text)
+    if handler:
+        await handler(update, context)
+        return
+
     if is_blocked(user.id):
         await update.message.reply_text("⛔ شما توسط ادمین مسدود شده‌اید.")
         return
@@ -321,7 +409,6 @@ async def user_text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return
 
     upsert_user(user.id, user.username)
-    text = update.message.text
     username = user.username or "NoUsername"
 
     # ---- ارسال پیام ناشناس جدید از طریق لینک اختصاصی کاربر دیگر ----
@@ -510,16 +597,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if action == "menu":
         section = parts[1]
         if section == "help":
-            text = (
-                "📖 راهنما:\n\n"
-                "• پیامت رو بنویس\n"
-                "• یکی از دسته‌ها رو انتخاب کن (پیشنهاد، انتقاد، عاشقانه، سوال، سایر)\n"
-                "• پیام به صورت کامل ناشناس برای ادمین ارسال میشه\n"
-                "• وقتی ادمین جواب داد، روی همون پیام Reply بزن تا گفتگو ادامه پیدا کنه\n\n"
-                "🔗 با /mylink یه لینک اختصاصی بگیر تا بقیه هم برات پیام ناشناس بفرستن؛ "
-                "می‌تونی به همون شکل ناشناس جوابشون رو هم بدی."
-            )
-            await query.message.reply_text(text)
+            await query.message.reply_text(HELP_TEXT)
         elif section == "mylink":
             if is_admin(query.from_user.id):
                 await query.message.reply_text("⚠️ ادمین‌ها فعلاً نمی‌تونن از قابلیت لینک ناشناس استفاده کنن.")
@@ -531,8 +609,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 "هر کسی از این لینک وارد بشه می‌تونه برات یه پیام کاملاً ناشناس بفرسته."
             )
         else:
-            text = "ℹ️ این ربات یک سیستم چت ناشناس است. پیام‌هایت بدون مشخصات شخصی برای ادمین ارسال می‌شود ❤️"
-            await query.message.reply_text(text)
+            await query.message.reply_text(ABOUT_TEXT)
         return
 
     # ---- انتخاب دسته‌بندی پیام جدید (برای کاربر فرستنده) ----
